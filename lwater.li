@@ -1,0 +1,247 @@
+Header
+  + name := Lwater
+/*
+  lwater - Real-time 2D SPH (Smoothed Particle Hydrodynamics) Water Simulation in LisaacOmega.
+  Simulates 10,000 fluid particles with spatial hash grid O(N), pressure, viscosity & mouse splash.
+  Controls: Move mouse / Hold Left Click to splash/push water, SPACE to reset dam, ESC to quit.
+*/
+  - include := `
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <stdio.h>
+
+#define W 1280
+#define H 720
+#define N_WATER 10000
+#define H_RAD 12.0f
+#define H2 (H_RAD * H_RAD)
+#define CELL 12
+#define GW (W / CELL + 2)
+#define GH (H / CELL + 2)
+
+static int g_running = 1;
+static float g_mx = 640.0f, g_my = 360.0f;
+static int g_mousedown = 0;
+static int g_reset = 0;
+
+typedef struct {
+  float x, y, vx, vy, fx, fy, rho, p;
+} Particle;
+
+static Particle g_p[N_WATER];
+static int g_head[GW * GH];
+static int g_next[N_WATER];
+
+static void init_dam(void) {
+  int idx = 0;
+  for (int y = 40; y < H - 40 && idx < N_WATER; y += 6) {
+    for (int x = 40; x < 540 && idx < N_WATER; x += 6) {
+      g_p[idx].x = (float)x + (float)(idx & 3) * 0.3f;
+      g_p[idx].y = (float)y;
+      g_p[idx].vx = 0.0f;
+      g_p[idx].vy = 0.0f;
+      idx++;
+    }
+  }
+  for (; idx < N_WATER; idx++) {
+    g_p[idx].x = 60.0f + (float)(idx % 450);
+    g_p[idx].y = 40.0f + (float)((idx / 450) * 6);
+    g_p[idx].vx = 0.0f;
+    g_p[idx].vy = 0.0f;
+  }
+}
+
+static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  switch (msg) {
+    case WM_DESTROY: g_running = 0; PostQuitMessage(0); return 0;
+    case WM_KEYDOWN:
+      if (wp == VK_ESCAPE) { g_running = 0; PostQuitMessage(0); }
+      if (wp == VK_SPACE) { g_reset = 1; }
+      return 0;
+    case WM_MOUSEMOVE: g_mx = (float)(short)LOWORD(lp); g_my = (float)(short)HIWORD(lp); return 0;
+    case WM_LBUTTONDOWN: g_mousedown = 1; return 0;
+    case WM_LBUTTONUP: g_mousedown = 0; return 0;
+  }
+  return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+static void lwater_run(void) {
+  WNDCLASSA wc = {0};
+  wc.lpfnWndProc = WndProc;
+  wc.hInstance = GetModuleHandleA(NULL);
+  wc.lpszClassName = "LisaacWater";
+  wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
+  RegisterClassA(&wc);
+
+  RECT rc = {0, 0, W, H};
+  AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
+  HWND hwnd = CreateWindowExA(0, "LisaacWater", "LisaacOmega - 10,000-Particle Water (SPH)",
+                              WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT,
+                              rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, wc.hInstance, NULL);
+
+  uint32_t *fb = (uint32_t*)_aligned_malloc((size_t)W * H * 4, 32);
+  init_dam();
+
+  BITMAPINFO bmi = {0};
+  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth = W;
+  bmi.bmiHeader.biHeight = -H;
+  bmi.bmiHeader.biPlanes = 1;
+  bmi.bmiHeader.biBitCount = 32;
+  bmi.bmiHeader.biCompression = BI_RGB;
+
+  HDC hdc = GetDC(hwnd);
+  LARGE_INTEGER freq, t_prev, t_now;
+  QueryPerformanceFrequency(&freq);
+  QueryPerformanceCounter(&t_prev);
+  int fps_frames = 0;
+  double fps_acc = 0.0;
+
+  const float rest_rho = 1.6f;
+  const float k_stiff = 280.0f;
+  const float visc = 0.12f;
+  const float dt = 0.012f;
+
+  while (g_running) {
+    MSG msg;
+    while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&msg);
+      DispatchMessageA(&msg);
+    }
+    if (g_reset) { init_dam(); g_reset = 0; }
+
+    // 1. Build spatial hash grid
+    memset(g_head, -1, sizeof(g_head));
+    for (int i = 0; i < N_WATER; i++) {
+      int cx = (int)(g_p[i].x / CELL) + 1;
+      int cy = (int)(g_p[i].y / CELL) + 1;
+      if (cx < 0) cx = 0; else if (cx >= GW) cx = GW - 1;
+      if (cy < 0) cy = 0; else if (cy >= GH) cy = GH - 1;
+      int cell = cy * GW + cx;
+      g_next[i] = g_head[cell];
+      g_head[cell] = i;
+    }
+
+    // 2. Density & Pressure
+    for (int i = 0; i < N_WATER; i++) {
+      float xi = g_p[i].x, yi = g_p[i].y;
+      int cx = (int)(xi / CELL) + 1;
+      int cy = (int)(yi / CELL) + 1;
+      float rho = 0.0f;
+      for (int dy = -1; dy <= 1; dy++) {
+        int ny = cy + dy; if (ny < 0 || ny >= GH) continue;
+        for (int dx = -1; dx <= 1; dx++) {
+          int nx = cx + dx; if (nx < 0 || nx >= GW) continue;
+          for (int j = g_head[ny * GW + nx]; j != -1; j = g_next[j]) {
+            float rx = g_p[j].x - xi;
+            float ry = g_p[j].y - yi;
+            float r2 = rx * rx + ry * ry;
+            if (r2 < H2) {
+              float q = 1.0f - sqrtf(r2) / H_RAD;
+              rho += q * q;
+            }
+          }
+        }
+      }
+      g_p[i].rho = rho < 0.01f ? 0.01f : rho;
+      g_p[i].p = k_stiff * (g_p[i].rho - rest_rho);
+    }
+
+    // 3. Pressure + Viscosity Forces
+    for (int i = 0; i < N_WATER; i++) {
+      float xi = g_p[i].x, yi = g_p[i].y;
+      float vxi = g_p[i].vx, vyi = g_p[i].vy;
+      float pi = g_p[i].p;
+      int cx = (int)(xi / CELL) + 1;
+      int cy = (int)(yi / CELL) + 1;
+      float fx = 0.0f, fy = 420.0f; // gravity
+      for (int dy = -1; dy <= 1; dy++) {
+        int ny = cy + dy; if (ny < 0 || ny >= GH) continue;
+        for (int dx = -1; dx <= 1; dx++) {
+          int nx = cx + dx; if (nx < 0 || nx >= GW) continue;
+          for (int j = g_head[ny * GW + nx]; j != -1; j = g_next[j]) {
+            if (i == j) continue;
+            float rx = g_p[j].x - xi;
+            float ry = g_p[j].y - yi;
+            float r2 = rx * rx + ry * ry;
+            if (r2 < H2 && r2 > 0.0001f) {
+              float r = sqrtf(r2);
+              float q = 1.0f - r / H_RAD;
+              float fp = -0.5f * (pi + g_p[j].p) * q / (r * g_p[j].rho);
+              fx += fp * rx;
+              fy += fp * ry;
+              fx += visc * (g_p[j].vx - vxi) * q;
+              fy += visc * (g_p[j].vy - vyi) * q;
+            }
+          }
+        }
+      }
+      if (g_mousedown) {
+        float mdx = xi - g_mx, mdy = yi - g_my;
+        float md2 = mdx * mdx + mdy * mdy;
+        if (md2 < 10000.0f && md2 > 1.0f) {
+          float md = sqrtf(md2);
+          float push = (100.0f - md) * 45.0f / md;
+          fx += mdx * push;
+          fy += mdy * push;
+        }
+      }
+      g_p[i].fx = fx;
+      g_p[i].fy = fy;
+    }
+
+    // 4. Integrate & Render
+    memset(fb, 0x0B, (size_t)W * H * 4);
+    for (int i = 0; i < N_WATER; i++) {
+      g_p[i].vx += g_p[i].fx * dt;
+      g_p[i].vy += g_p[i].fy * dt;
+      g_p[i].x += g_p[i].vx * dt;
+      g_p[i].y += g_p[i].vy * dt;
+
+      if (g_p[i].x < 6.0f) { g_p[i].x = 6.0f; g_p[i].vx *= -0.5f; }
+      else if (g_p[i].x > (float)(W - 7)) { g_p[i].x = (float)(W - 7); g_p[i].vx *= -0.5f; }
+      if (g_p[i].y < 6.0f) { g_p[i].y = 6.0f; g_p[i].vy *= -0.5f; }
+      else if (g_p[i].y > (float)(H - 7)) { g_p[i].y = (float)(H - 7); g_p[i].vy *= -0.5f; }
+
+      int ix = (int)g_p[i].x;
+      int iy = (int)g_p[i].y;
+      uint32_t col = (g_p[i].rho < 1.2f) ? 0x00E0F7FA : (g_p[i].rho > 2.2f ? 0x000284C7 : 0x0038BDF8);
+      // Draw 3x3 droplet
+      for (int py = -1; py <= 1; py++) {
+        uint32_t *row = fb + (iy + py) * W + ix;
+        row[-1] = col; row[0] = col; row[1] = col;
+      }
+    }
+
+    StretchDIBits(hdc, 0, 0, W, H, 0, 0, W, H, fb, &bmi, DIB_RGB_COLORS, SRCCOPY);
+
+    QueryPerformanceCounter(&t_now);
+    double dt_frame = (double)(t_now.QuadPart - t_prev.QuadPart) / (double)freq.QuadPart;
+    t_prev = t_now;
+    fps_acc += dt_frame;
+    fps_frames++;
+    if (fps_acc >= 0.25) {
+      char title[128];
+      snprintf(title, sizeof(title), "LisaacOmega | 10,000-Particle Water (SPH) | %.1f FPS | Click=Splash, SPACE=Reset",
+               (double)fps_frames / fps_acc);
+      SetWindowTextA(hwnd, title);
+      fps_acc = 0.0;
+      fps_frames = 0;
+    }
+  }
+  ReleaseDC(hwnd, hdc);
+}
+`;
+
+Insert
+  - parent_system_io:System_io := System_io
+
+Public
+
+  - main <-
+  ( `lwater_run()`
+  )
