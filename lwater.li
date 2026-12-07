@@ -17,7 +17,7 @@ Header
 #define H 720
 #define RW 320
 #define RH 180
-#define N_WATER 4500
+#define N_WATER 9000
 #define H_RAD 14.0f
 #define H2 (H_RAD * H_RAD)
 #define CELL 14
@@ -40,9 +40,9 @@ static float g_field[RW * RH];
 
 static void init_dam(void) {
   int idx = 0;
-  for (int y = 60; y < H - 30 && idx < N_WATER; y += 9) {
-    for (int x = 30; x < 580 && idx < N_WATER; x += 9) {
-      g_p[idx].x = (float)x + (float)((idx * 7) & 3) * 0.4f;
+  for (int y = 20; y < H - 20 && idx < N_WATER; y += 7) {
+    for (int x = 20; x < 720 && idx < N_WATER; x += 7) {
+      g_p[idx].x = (float)x + (float)((idx * 7) & 3) * 0.35f;
       g_p[idx].y = (float)y;
       g_p[idx].px = g_p[idx].x;
       g_p[idx].py = g_p[idx].y;
@@ -52,8 +52,8 @@ static void init_dam(void) {
     }
   }
   for (; idx < N_WATER; idx++) {
-    g_p[idx].x = 40.0f + (float)((idx * 9) % 520);
-    g_p[idx].y = 40.0f + (float)((idx / 58) * 9);
+    g_p[idx].x = 25.0f + (float)((idx * 7) % 690);
+    g_p[idx].y = 20.0f + (float)((idx / 98) * 7);
     g_p[idx].px = g_p[idx].x;
     g_p[idx].py = g_p[idx].y;
     g_p[idx].vx = 0.0f;
@@ -253,7 +253,7 @@ static void lwater_run(void) {
     fps_frames++;
     if (fps_acc >= 0.25) {
       char title[128];
-      snprintf(title, sizeof(title), "LisaacOmega | Water Fluid (4,500 particles + Metaballs) | %.1f FPS | Click=Splash, SPACE=Reset",
+      snprintf(title, sizeof(title), "LisaacOmega | Water Fluid (9,000 particles + Metaballs) | %.1f FPS | Click=Splash, SPACE=Reset",
                (double)fps_frames / fps_acc);
       SetWindowTextA(hwnd, title);
       fps_acc = 0.0;
