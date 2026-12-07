@@ -108,10 +108,10 @@ static void lwater_run(void) {
   int fps_frames = 0;
   double fps_acc = 0.0;
 
-  const float grav = 0.38f;
-  const float rest_density = 4.2f;
-  const float k_stiff = 0.08f;
-  const float k_near = 0.14f;
+  const float grav = 0.28f;
+  const float rest_density = 6.5f;
+  const float k_stiff = 0.035f;
+  const float k_near = 0.05f;
 
   while (g_running) {
     MSG msg;
@@ -195,6 +195,8 @@ static void lwater_run(void) {
         int j = nbrs[k];
         float q = n_q[k];
         float D = (P * q + P_near * q * q) * 0.5f;
+        if (D > 1.8f) D = 1.8f;
+        if (D < -1.8f) D = -1.8f;
         float disp_x = D * n_dx[k];
         float disp_y = D * n_dy[k];
         g_p[j].x += disp_x;
@@ -206,14 +208,14 @@ static void lwater_run(void) {
       g_p[i].y += dy_i;
     }
 
-    // 4. Bounds & Velocity update
+    // 4. Soft wall boundaries & Velocity update (prevents wall geysers)
     for (int i = 0; i < N_WATER; i++) {
-      if (g_p[i].x < 8.0f) g_p[i].x = 8.0f;
-      else if (g_p[i].x > (float)(W - 9)) g_p[i].x = (float)(W - 9);
-      if (g_p[i].y < 8.0f) g_p[i].y = 8.0f;
-      else if (g_p[i].y > (float)(H - 9)) g_p[i].y = (float)(H - 9);
-      g_p[i].vx = (g_p[i].x - g_p[i].px) * 0.996f;
-      g_p[i].vy = (g_p[i].y - g_p[i].py) * 0.996f;
+      if (g_p[i].x < 12.0f) { g_p[i].x += (12.0f - g_p[i].x) * 0.35f; }
+      else if (g_p[i].x > (float)(W - 13)) { g_p[i].x -= (g_p[i].x - (float)(W - 13)) * 0.35f; }
+      if (g_p[i].y < 12.0f) { g_p[i].y += (12.0f - g_p[i].y) * 0.35f; }
+      else if (g_p[i].y > (float)(H - 13)) { g_p[i].y -= (g_p[i].y - (float)(H - 13)) * 0.35f; }
+      g_p[i].vx = (g_p[i].x - g_p[i].px) * 0.994f;
+      g_p[i].vy = (g_p[i].y - g_p[i].py) * 0.994f;
     }
 
     // 5. Smooth Metaball Water Surface Rendering (320x180 -> stretched to 1280x720)
